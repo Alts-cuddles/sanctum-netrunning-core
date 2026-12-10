@@ -2,10 +2,10 @@
   "id": "sanctum-netrunning-core",
   "title": "Sanctum Netrunning Core",
   "description": "Netarch mapper, scanner access points, and sheet jack-in for Cyberpunk RED. Core rules only. No Elysia bonus. Scanner range is the roll total.",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "compatibility": {
     "minimum": "12",
-    "verified": "12"
+    "verified": "13"
   },
   "authors": [
     {
@@ -20,7 +20,11 @@
     "systems": [
       {
         "id": "cyberpunk-red-core",
-        "type": "system"
+        "type": "system",
+        "compatibility": {
+          "minimum": "0.92.4",
+          "verified": "0.93.0"
+        }
       }
     ]
   },

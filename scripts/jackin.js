@@ -198,6 +198,13 @@ function bindJackSheets() {
     if (!app.actor) continue;
     addJackButton(app.element?.[0] || app.element);
   }
+  // Foundry V13: CPR 0.93's actor sheets are ApplicationV2, which are listed in foundry.applications.instances, not ui.windows.
+  if ((game.release?.generation ?? 12) >= 13) {
+    for (const app of foundry.applications?.instances?.values?.() || []) {
+      if (!app.actor) continue;
+      addJackButton(app.element);
+    }
+  }
 }
 function bootJack() {
   game._netarchJackSheet = (app, html) => addJackButton(html?.[0] || html);

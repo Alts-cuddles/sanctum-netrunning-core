@@ -925,7 +925,7 @@ async function rollIceProgramDamage(ice) {
     else if (ns.CPRDamageRoll) cprRoll = new ns.CPRDamageRoll(item.name, formula, "program");
   }
   if (!cprRoll) {
-    const raw = await new Roll(formula).evaluate({ async: true });
+    const raw = await new Roll(formula).evaluate();
     await raw.toMessage({ speaker: ChatMessage.getSpeaker({ actor }), flavor: item.name + " Damage" });
     rememberDamage(raw.total, item.name);
     return raw;
@@ -1661,6 +1661,10 @@ async function setNetAvatar(actor, path) {
   if (app) app._avatarCache = {};
   refreshOpenMapper({ full: true });
 }
+// Foundry V13 moved FilePicker to foundry.applications.apps (the global is deprecated there). V12 uses the global.
+function netarchFilePicker() {
+  return foundry.applications?.apps?.FilePicker?.implementation || FilePicker;
+}
 function avatarFolder() {
   const world = game.world?.id || "world";
   return "worlds/" + world + "/netarch-avatars";
@@ -1669,11 +1673,11 @@ async function uploadNetAvatar(actor, file) {
   const safe = String(file.name || "avatar.png").replace(/[^\w.\-]+/g, "_");
   const named = new File([file], actor.id + "-" + Date.now() + "-" + safe, { type: file.type });
   const folder = avatarFolder();
-  try { await FilePicker.createDirectory("data", "worlds/" + (game.world?.id || "world"), {}); } catch (err) {}
-  try { await FilePicker.createDirectory("data", folder, {}); } catch (err) {}
+  try { await netarchFilePicker().createDirectory("data", "worlds/" + (game.world?.id || "world"), {}); } catch (err) {}
+  try { await netarchFilePicker().createDirectory("data", folder, {}); } catch (err) {}
   let result;
   try {
-    result = await FilePicker.upload("data", folder, named, {}, { notify: false });
+    result = await netarchFilePicker().upload("data", folder, named, {}, { notify: false });
   } catch (err) {
     ui.notifications.error("Net avatar upload failed: " + err.message);
     return null;
@@ -1796,7 +1800,7 @@ async function callSheetNetRoll(actor, extra) {
   }
 }
 async function rollNd10Plus(bonus, label, actor) {
-  const roll = await new Roll("1d10 + @b", { b: Number(bonus || 0) }).evaluate({ async: true });
+  const roll = await new Roll("1d10 + @b", { b: Number(bonus || 0) }).evaluate();
   await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor }), flavor: label });
   return roll.total;
 }
@@ -4363,9 +4367,12 @@ function reduceArmorCard(root) {
     if (/^\d+$/.test((el.textContent || "").trim())) el.textContent = String(next);
   }
 }
-if (game._netarchArmorCard) Hooks.off("renderChatMessage", game._netarchArmorCard);
+// Foundry V13 renders chat messages through renderChatMessageHTML (HTMLElement); renderChatMessage (jQuery) is
+// deprecated there. V12 has only renderChatMessage. reduceArmorCard takes either form.
+const NETARCH_CHAT_HOOK = (game.release?.generation ?? 12) >= 13 ? "renderChatMessageHTML" : "renderChatMessage";
+if (game._netarchArmorCard) Hooks.off(NETARCH_CHAT_HOOK, game._netarchArmorCard);
 game._netarchArmorCard = (msg, html) => reduceArmorCard(html?.[0] || html);
-Hooks.on("renderChatMessage", game._netarchArmorCard);
+Hooks.on(NETARCH_CHAT_HOOK, game._netarchArmorCard);
 if (game._netarchArmorClick) document.body.removeEventListener("click", game._netarchArmorClick, true);
 game._netarchArmorClick = ev => {
   const btn = ev.target?.closest?.("button, a");

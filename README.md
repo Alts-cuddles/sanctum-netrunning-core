@@ -78,6 +78,12 @@ if (game.netarch && typeof game.netarch.openCurrent === "function") {
 
 ## Changelog
 
+### 1.0.7
+- Works on Foundry V12 with Cyberpunk RED Core 0.92.4 and Foundry V13 with Cyberpunk RED Core 0.93. Behavior on V12 is unchanged.
+- On V13 the chat card hook uses renderChatMessageHTML, avatar uploads use V13's FilePicker class, and the Jack In button is also added to CPR 0.93 actor sheets that were already open when the module loaded.
+- Dropped the old `async: true` option from two plain Foundry rolls (it does nothing on V12 and is deprecated).
+- Mapper T on ICE and the red box are unchanged.
+
 ### 1.0.6
 - Ports the Sanctum Netrunning 1.5.0, 1.5.1 and 1.5.2 fixes that are not custom-ICE or house-rule features.
 - Mapper HP and floor ICE REZ follow the world Black ICE actor's REZ, so CPR damage applied from the damage card lowers the mapper bar even with no scene token. Re Rez restores that actor too. Damage taken by a placed ICE token is copied to its world actor.
