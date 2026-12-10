@@ -78,6 +78,15 @@ if (game.netarch && typeof game.netarch.openCurrent === "function") {
 
 ## Changelog
 
+### 1.0.6
+- Ports the Sanctum Netrunning 1.5.0, 1.5.1 and 1.5.2 fixes that are not custom-ICE or house-rule features.
+- Mapper HP and floor ICE REZ follow the world Black ICE actor's REZ, so CPR damage applied from the damage card lowers the mapper bar even with no scene token. Re Rez restores that actor too. Damage taken by a placed ICE token is copied to its world actor.
+- The CPR damage card also lists a player or enemy netrunner that the mapper marked, including added runners. The runner is found from the seat's stored actor, actor uuid or token uuid.
+- Add Runner portraits use the NET avatar first, then the chosen token's art, then the actor image. Added runners get Upload NET avatar and Clear.
+- A GM can click a floor, or an ICE portrait without dragging, to select it for Combat and Black ICE without turning on Edit map. Combat falls back to the floor the GM is on.
+- A plain T on an enemy netrunner no longer adds extra Foundry targets. Shift+T still adds.
+- Mapper T on ICE and the red box are unchanged. Damage is still applied by the GM through CPR's per-target button.
+
 ### 1.0.5
 - Targeting again follows Sanctum Netrunning 1.4.9: pressing T marks the ICE in the mapper and uses Foundry targeting when a scene token is already there. The 1.0.3/1.0.4 toasts, GM populate-on-T, and scene visibility sync are removed.
 - If there is no token on the player's current scene, T still records the world Black ICE actor and CPR's normal damage card lists that target, so the GM can apply damage with the per-target button. No GM client is required to place tokens. Ownership is unchanged.

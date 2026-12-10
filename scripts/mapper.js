@@ -239,6 +239,17 @@ function findIceActorByName(name) {
     || canvas.tokens?.placeables?.map(t => t.actor).find(named)
     || null;
 }
+function isIceDamageActor(actor) {
+  return !!actor && (actor.type === "blackIce" || actor.type === "demon");
+}
+function findWorldIceActor(name) {
+  const n = String(name || "").toLowerCase();
+  if (!n) return null;
+  const named = (a) => a && String(a.name || "").toLowerCase() === n;
+  return game.actors.find(a => named(a) && a.type === "blackIce")
+    || game.actors.find(a => named(a) && a.type === "demon")
+    || null;
+}
 function tokenPlaceable(token) {
   if (!token) return null;
   if (typeof token.setTarget === "function") return token;
@@ -462,6 +473,89 @@ function tokenRez(token) {
   return null;
 }
 
+function actorRez(actor) {
+  return tokenRez(actor ? { actor } : null);
+}
+
+function iceNameKey(name) {
+  return String(name || "").replace(/ — Derezzed$/, "").trim().toLowerCase();
+}
+
+function mapperIceRez(ice, token) {
+  const worldLive = actorRez(findWorldIceActor(ice?.name));
+  if (worldLive) return worldLive;
+  return tokenRez(token);
+}
+
+function rezWasUpdated(changes) {
+  if (!changes || typeof changes !== "object") return false;
+  const flat = Object.keys(changes).some(k => k === "system.stats.rez" || k.startsWith("system.stats.rez.") || k === "delta.system.stats.rez" || k.startsWith("delta.system.stats.rez."));
+  if (flat) return true;
+  if (changes.system?.stats?.rez != null) return true;
+  if (changes.delta?.system?.stats?.rez != null) return true;
+  return false;
+}
+
+function applyIceRezToArchitectures(name, live) {
+  const key = iceNameKey(name);
+  if (!key || !live) return false;
+  const all = loadNetarchs();
+  let changed = false;
+  for (const arch of Object.values(all || {})) {
+    for (const node of arch?.nodes || []) {
+      for (const ice of node.blackIce || []) {
+        if (iceNameKey(ice.name) !== key) continue;
+        const derezzed = live.cur <= 0;
+        if (ice.hp === live.cur && ice.maxHp === live.max && !!ice.derezzed === derezzed) continue;
+        ice.hp = live.cur;
+        ice.maxHp = live.max;
+        ice.derezzed = derezzed;
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+function refreshMapperHpViews() {
+  const app = findMapperApp();
+  if (!app) return;
+  if (app._mode === "map" && typeof app._refreshLive === "function") app._refreshLive();
+  else app._drawMap?.();
+}
+
+async function mirrorTokenRezToWorldActor(actor, changes) {
+  if (!actor?.isToken || !rezWasUpdated(changes)) return;
+  if (!game.user?.isGM) return;
+  const activeGM = game.users?.activeGM;
+  if (activeGM && activeGM.id !== game.user.id) return;
+  const base = game.actors?.get(actor.id);
+  if (!base || base === actor || !isIceDamageActor(base)) return;
+  const live = actorRez(actor);
+  const baseLive = actorRez(base);
+  if (!live || !baseLive) return;
+  if (live.cur === baseLive.cur && live.max === baseLive.max) return;
+  try {
+    await base.update({
+      "system.stats.rez.value": live.cur,
+      "system.stats.rez.max": live.max,
+    });
+  } catch (err) { console.warn("Netarch ICE rez mirror", err); }
+}
+
+async function syncMapperHpFromActor(actor, changes) {
+  if (!isIceDamageActor(actor)) return;
+  await mirrorTokenRezToWorldActor(actor, changes);
+  const world = findWorldIceActor(actor.name) || (isIceDamageActor(actor) && !actor.isToken ? actor : null);
+  const live = actorRez(world) || actorRez(actor);
+  if (!live) return;
+  const changed = applyIceRezToArchitectures(world?.name || actor.name, live);
+  if (changed && game.user?.isGM) {
+    try { await saveNetarchs(loadNetarchs()); } catch (err) { console.warn("Netarch ICE hp save", err); }
+  }
+  refreshMapperHpViews();
+}
+
 async function showDerezzed(token, down) {
   const doc = token?.document;
   if (!doc || !game.user?.isGM) return;
@@ -475,7 +569,7 @@ async function showDerezzed(token, down) {
 async function syncMapperFromToken(token) {
   const app = findMapperApp();
   if (!app?._netarchId || !token) return;
-  const live = tokenRez(token);
+  const live = mapperIceRez({ name: token.actor?.name || token.name }, token);
   if (!live) return;
   const all = loadNetarchs();
   const netarch = all[app._netarchId];
@@ -515,6 +609,14 @@ async function writeIceRez(ice, token) {
   if (rez && typeof rez === "object") {
     try { await actor.update({ "system.stats.rez.value": max, "system.stats.rez.max": Number(rez.max || max) }); }
     catch (err) { console.warn("Netarch rerez", err); }
+  }
+  const world = findWorldIceActor(ice?.name);
+  if (world && world !== actor) {
+    const worldRez = world.system?.stats?.rez;
+    if (worldRez && typeof worldRez === "object" && (Number(worldRez.value) !== max || Number(worldRez.max ?? max) !== max)) {
+      try { await world.update({ "system.stats.rez.value": max, "system.stats.rez.max": Number(worldRez.max || max) }); }
+      catch (err) { console.warn("Netarch rerez world", err); }
+    }
   }
   return sceneToken;
 }
@@ -643,6 +745,117 @@ function asCardTarget(tokenOrDoc, actor) {
   if (!act) return null;
   return { id: tokenOrDoc?.id || act.id, name: tokenOrDoc?.name || act.name, actor: act };
 }
+function uuidDocument(uuid) {
+  if (!uuid || typeof fromUuidSync !== "function") return null;
+  try { return fromUuidSync(uuid) || null; } catch (err) { return null; }
+}
+function actorFromUuid(uuid) {
+  const doc = uuidDocument(uuid);
+  if (!doc) return null;
+  if (doc.documentName === "Actor" || doc.actor == null && doc.type && doc.items) return doc;
+  return doc.actor || null;
+}
+function tokenDocFromUuid(uuid) {
+  const doc = uuidDocument(uuid);
+  if (!doc) return null;
+  if (doc.documentName === "Token") return doc;
+  return null;
+}
+function seatByKey(seatKey) {
+  if (!seatKey) return null;
+  const data = loadPositions()?.[seatKey];
+  if (!data) return null;
+  const parts = String(seatKey).split("::");
+  if (parts[1] === "actor") return { key: seatKey, userId: data.userId || game.user?.id, actorId: parts[2], data };
+  return { key: seatKey, userId: parts[1], actorId: data.actorId || null, data };
+}
+function runnerActorFromSeat(seat) {
+  if (!seat) return null;
+  const data = seat.data || {};
+  const stored = data.actorId ? game.actors.get(data.actorId) : null;
+  if (stored) return stored;
+  const fromStoredUuid = actorFromUuid(data.actorUuid);
+  if (fromStoredUuid) return fromStoredUuid;
+  const fromToken = actorFromUuid(data.tokenUuid || data.entityId);
+  if (fromToken) return fromToken;
+  const bySeat = seat.actorId ? game.actors.get(seat.actorId) : null;
+  if (bySeat) return bySeat;
+  return actorFromUuid(seat.actorId);
+}
+function isAddedRunnerSeat(seat) {
+  return String(seat?.key || "").includes("::actor::");
+}
+function runnerActorForHit(hit) {
+  if (!hit) return null;
+  const seat = seatByKey(hit.seatKey);
+  const actor = runnerActorFromSeat(seat);
+  if (actor) return actor;
+  // Added runners are stored under the GM user; never fall back to the GM's character
+  if (isAddedRunnerSeat(seat) || String(hit.seatKey || "").includes("::actor::")) return null;
+  return (hit.actorId ? game.actors.get(hit.actorId) : null) || actorForAvatar(hit.user);
+}
+function runnerSceneToken(seat, actor) {
+  const data = seat?.data || {};
+  const storedUuid = data.tokenUuid || data.entityId;
+  if (storedUuid && String(storedUuid).includes("Token.")) {
+    // A stored token only counts when it is on the scene being viewed
+    const doc = tokenDocFromUuid(storedUuid);
+    if (!doc) return null;
+    if (doc.parent?.id && canvas.scene?.id && doc.parent.id !== canvas.scene.id) return null;
+    return canvas.tokens?.get(doc.id) || null;
+  }
+  return tokenForActor(actor);
+}
+function releaseFoundryTargets() {
+  const current = Array.from(game.user?.targets || []);
+  if (!current.length) return;
+  try {
+    if (typeof canvas.tokens?.setTargets === "function") { canvas.tokens.setTargets([]); return; }
+    if (typeof game.user?.updateTokenTargets === "function") { game.user.updateTokenTargets([]); return; }
+    for (const t of current) t.setTarget?.(false, { releaseOthers: false, groupSelection: true });
+  } catch (err) { console.warn("Netarch release targets", err); }
+}
+function runnerSeatForMapperTarget(target) {
+  if (!target || target.kind !== "runner") return null;
+  const key = String(target.key || "");
+  const seatKey = key.startsWith("runner:") ? key.slice("runner:".length) : key;
+  return seatByKey(seatKey);
+}
+function tokenArtSrc(tokenDoc) {
+  if (!tokenDoc) return "";
+  return tokenDoc.texture?.src || tokenDoc.img || "";
+}
+function runnerTokenArt(seat, actor) {
+  const data = seat?.data || {};
+  const storedToken = tokenDocFromUuid(data.tokenUuid || data.entityId);
+  const storedArt = tokenArtSrc(storedToken);
+  if (storedArt) return storedArt;
+  const sceneToken = tokenForActor(actor);
+  const sceneArt = tokenArtSrc(sceneToken?.document);
+  if (sceneArt) return sceneArt;
+  return actor?.img || "";
+}
+function runnerPortraitSrc(seat, actor) {
+  return netAvatarPath(actor) || runnerTokenArt(seat, actor) || "";
+}
+function mapperRunnerStandIn() {
+  const app = findMapperApp();
+  const target = app?._mapperTarget;
+  if (!target || target.kind !== "runner") return null;
+  const seat = runnerSeatForMapperTarget(target);
+  const actor = runnerActorFromSeat(seat)
+    || (target.actorId ? game.actors.get(target.actorId) : null)
+    || actorFromUuid(target.actorId);
+  if (!actor || isIceDamageActor(actor)) return null;
+  const data = seat?.data || {};
+  const tokenDoc = tokenDocFromUuid(data.tokenUuid || data.entityId);
+  const sceneToken = tokenForActor(actor);
+  return {
+    id: sceneToken?.id || tokenDoc?.id || actor.id,
+    name: actor.name,
+    actor: sceneToken?.actor || tokenDoc?.actor || actor
+  };
+}
 function mapperTargetStandIn() {
   const app = findMapperApp();
   const target = app?._mapperTarget;
@@ -656,10 +869,7 @@ function mapperTargetStandIn() {
     if (!actor) return null;
     return asCardTarget(tokenDocForIceAnyScene(actor, node?.blackIce?.[target.index]), actor);
   }
-  if (target.kind === "runner") {
-    const actor = game.actors.get(target.actorId);
-    return asCardTarget(tokenForActor(actor), actor);
-  }
+  if (target.kind === "runner") return mapperRunnerStandIn();
   return null;
 }
 function mergeCardTargets(targets) {
@@ -1925,19 +2135,23 @@ class NetarchApp extends Application {
     pushUser(game.user);
     for (const u of game.users.contents.filter(u => u.active)) pushUser(u);
     for (const seat of listRunners(netarch.id).filter(s => s.key.includes("::actor::"))) {
-      const actor = seat.data?.tokenUuid ? (fromUuidSync(seat.data.tokenUuid)?.actor || game.actors.get(seat.actorId)) : game.actors.get(seat.actorId);
+      const actor = runnerActorFromSeat(seat);
       if (!actor || seen.has(seat.key)) continue;
       seen.add(seat.key);
       const node = netarch.nodes.find(n => n.id === seat.data.currentNodeId);
-      const path = netAvatarPath(actor);
+      const path = runnerPortraitSrc(seat, actor);
       const img = path
         ? `<img src="${netAvatarSrc(path)}" alt="" style="width:28px;height:28px;object-fit:cover;border-radius:50%;border:1px solid #42d3ea;">`
         : `<span style="display:inline-block;width:28px;height:28px;border-radius:50%;background:#42d3ea;color:#000;text-align:center;line-height:28px;font-weight:700;">${(actor.name || "?")[0].toUpperCase()}</span>`;
+      const avatarButtons = isGM()
+        ? `<button class="na-btn na-avatar-upload" data-actor="${actor.id}">Upload NET avatar</button><button class="na-btn na-avatar-clear" data-actor="${actor.id}">Clear</button>`
+        : "";
       rows.push(`<div style="display:flex;gap:6px;align-items:center;margin-bottom:6px;font-size:11px;">
         ${img}
         <div>
           <div style="color:#fff;">${actor.name}</div>
           <div style="color:#555;">${node ? (node.name || node.type) : "added"}</div>
+          ${avatarButtons}
           ${isGM() ? `<button class="na-btn red na-remove-runner" data-seat="${seat.key}">Remove Runner</button>` : ""}
         </div>
       </div>`);
@@ -1972,7 +2186,7 @@ class NetarchApp extends Application {
     const actor = this._combatActor();
     const sheet = readNetSheet(actor);
     const gm = isGM();
-    const node = netarch.nodes.find(n => n.id === this._selectedNode) || netarch.nodes.find(n => n.id === getVisibility(netarch.id, game.user.id).currentNodeId);
+    const node = this._combatFloorNode(netarch);
     if (!sheet && !gm) {
       return `<div style="color:#7aa;font-size:12px;">Assign a character to this user (or select their token) to use Combat.</div>`;
     }
@@ -2020,7 +2234,7 @@ class NetarchApp extends Application {
     const iceRows = (node?.blackIce || []).map((b, i) => `
       <div style="border:1px solid #3a1a1a;border-radius:4px;padding:6px;margin-bottom:4px;font-size:11px;">
         <div style="color:#ff8aa0;">${b.name}</div>
-        <div style="color:#889;">PER ${b.per || 0} SPD ${b.spd || 0} ATK ${b.atk || 0} DEF ${b.def || 0} REZ ${b.hp ?? b.rez ?? "?"}</div>
+        <div style="color:#889;">PER ${b.per || 0} SPD ${b.spd || 0} ATK ${b.atk || 0} DEF ${b.def || 0} REZ ${mapperIceRez(b, null)?.cur ?? b.hp ?? b.rez ?? "?"}</div>
         <div style="margin-top:4px;">
           <button class="na-btn red na-ice-atk" data-idx="${i}">Attack</button>
           <button class="na-btn orange na-ice-def" data-idx="${i}">Defend</button>
@@ -2078,7 +2292,7 @@ class NetarchApp extends Application {
       return `<div style="margin-bottom:4px;padding:4px;border:1px solid #333;">
         <div style="display:flex;justify-content:space-between;"><span style="color:#ff073a;">${b.name}</span>
         <button class="na-btn red na-remove-ice" data-idx="${i}" style="padding:0 5px;">x</button></div>
-        <div style="color:#888;font-size:10px;">ATK ${b.atk} DEF ${b.def} REZ ${b.hp}${src ? ` PER ${src.per || "-"} SPD ${src.spd || "-"}` : ""} ${formatEb(src?.cost || b.cost || 0)}</div>
+        <div style="color:#888;font-size:10px;">ATK ${b.atk} DEF ${b.def} REZ ${mapperIceRez(b, null)?.cur ?? b.hp}${src ? ` PER ${src.per || "-"} SPD ${src.spd || "-"}` : ""} ${formatEb(src?.cost || b.cost || 0)}</div>
         ${src?.effect ? `<div style="color:#666;font-size:10px;">${src.effect}</div>` : ""}
       </div>`;
     }).join("");
@@ -2437,8 +2651,9 @@ class NetarchApp extends Application {
     ctx.fillText(cur <= 0 ? "DEREZZED" : String(cur), ix + size / 2, iy + size - 8);
   }
   _drawRunnerToken(ctx, user, x, y, actorId, seatKey) {
-    const actor = game.actors.get(actorId) || actorForAvatar(user);
-    const avatar = netAvatarPath(actor) || actor?.img || "";
+    const seat = seatByKey(seatKey);
+    const actor = runnerActorFromSeat(seat) || game.actors.get(actorId) || actorForAvatar(user);
+    const avatar = runnerPortraitSrc(seat, actor);
     const img = avatar ? this._avatarImg(avatar) : null;
     const size = this._tokenSize();
     const ix = x - size / 2;
@@ -2462,16 +2677,12 @@ class NetarchApp extends Application {
     ctx.strokeStyle = selected ? "#7dff8a" : (user?.isGM ? "#ffd36a" : "#42d3ea");
     ctx.lineWidth = selected ? 3 : 2;
     ctx.strokeRect(ix, iy, size, size);
-    if (!(img && img.complete && img.naturalWidth)) {
-      ctx.fillStyle = user?.isGM ? "#ffd36a" : "#42d3ea";
-      ctx.fillRect(ix + 2, iy + 2, size - 4, size - 4);
-    }
     ctx.fillStyle = "#fff";
     ctx.font = `bold ${Math.round(11 * (this._zoom || 1))}px Trebuchet MS`;
     ctx.textAlign = "center";
     ctx.textBaseline = "top";
     ctx.fillText(actor?.name || "Runner", x, iy + size + 3);
-    const sceneToken = tokenForActor(actor);
+    const sceneToken = runnerSceneToken(seat, actor);
     const targeted = this._mapperTarget?.key === ("runner:" + (seatKey || user.id)) || (sceneToken && game.user?.targets?.has(sceneToken));
     if (targeted) {
       ctx.strokeStyle = "#ff3b3b";
@@ -2624,7 +2835,7 @@ class NetarchApp extends Application {
       ctx.fillText("hidden", ix + size / 2, iy - 2);
     }
     const token = node ? this._sceneTokenForIce(node, i) : tokenForIceInstance(ice.name, i);
-    const live = tokenRez(token);
+    const live = mapperIceRez(ice, token);
     const max = Number(live?.max || ice.maxHp || ice.rez || catalogEntry(ice.name)?.rez || ice.hp || 0);
     const cur = Number(live?.cur ?? ice.hp ?? max);
     const friendly = !!ice.ownerId && ice.ownerId === game.user.id;
@@ -2713,8 +2924,8 @@ class NetarchApp extends Application {
     this._ensuring = null;
     if (!hit) return;
     if (hit.kind === "runner") {
-      const actor = game.actors.get(hit.actorId) || actorForAvatar(hit.user);
-      const token = tokenForActor(actor);
+      const actor = runnerActorForHit(hit);
+      const token = runnerSceneToken(seatByKey(hit.seatKey), actor);
       this._hoverToken = token ? aimFoundryHover(token) : null;
       return;
     }
@@ -2771,8 +2982,12 @@ class NetarchApp extends Application {
     this._setMapperTarget(hit);
     let token = this._hoverToken;
     if (!token && hit.kind === "ice") token = this._sceneTokenForIce(hit.node, hit.index);
-    if (!token && hit.kind === "runner") token = tokenForActor(game.actors.get(hit.actorId)) || canvas.tokens?.placeables?.find(t => t.actor?.id === hit.actorId);
-    if (!token) return;
+    if (!token && hit.kind === "runner") token = runnerSceneToken(seatByKey(hit.seatKey), runnerActorForHit(hit));
+    if (!token) {
+      // Plain T replaces the target: drop stale Foundry targets so the card only shows the mapper mark
+      if (!shift && this._mapperTarget?.key === hit.key) releaseFoundryTargets();
+      return;
+    }
     const view = canvasView();
     this._hoverToken = aimFoundryHover(token);
     foundryTargetHovered(shift);
@@ -2810,7 +3025,7 @@ class NetarchApp extends Application {
     if (this._deleteMode && node) { this._deleteMode = false; await this._deleteNode(node.id); this._reRender(); return; }
     const iceHit = this._hitFloorIce(pos.x, pos.y);
     if (iceHit) {
-      this._tokenDrag = { kind: "ice", nodeId: iceHit.node.id, index: iceHit.index, ice: iceHit.ice, x: pos.x, y: pos.y };
+      this._tokenDrag = { kind: "ice", nodeId: iceHit.node.id, index: iceHit.index, ice: iceHit.ice, x: pos.x, y: pos.y, startX: pos.x, startY: pos.y };
       this._canvas.style.cursor = "grabbing";
       this._scheduleDraw();
       return;
@@ -2833,6 +3048,9 @@ class NetarchApp extends Application {
         this._selectedNode = node.id;
         this._dragging = { nodeId: node.id, startX: pos.x, startY: pos.y, origX: node.x, origY: node.y };
         this._reRender();
+      } else if (isGM()) {
+        this._selectedNode = node.id;
+        this._refreshLive();
       } else await this._onPlayerClickNode(node);
     } else {
       this._isPanning = true;
@@ -2871,7 +3089,11 @@ class NetarchApp extends Application {
       this._tokenDrag = null;
       const pos = this._canvasPos(e);
       const node = this._getNodeAt(pos.x, pos.y);
-      if (drag.kind === "ice") await this._dropIceToken(drag, node);
+      if (drag.kind === "ice") {
+        const moved = Math.hypot(pos.x - drag.startX, pos.y - drag.startY);
+        if (moved < 6 && isGM()) { this._selectedNode = drag.nodeId; this._refreshLive(); return; }
+        await this._dropIceToken(drag, node);
+      }
       else if (drag.kind === "companion") await this._dropCompanionToken(drag, node);
       else {
         const moved = Math.hypot((pos.x - (drag.startX || pos.x)), (pos.y - (drag.startY || pos.y)));
@@ -3420,9 +3642,13 @@ class NetarchApp extends Application {
     else if (!official) ui.notifications.warn(`${item.name} ATK must roll from the cyberdeck sheet.`);
     this._refreshLive();
   }
+  _combatFloorNode(netarch) {
+    if (!netarch) return null;
+    return netarch.nodes.find(n => n.id === this._selectedNode) || netarch.nodes.find(n => n.id === getVisibility(netarch.id, game.user.id).currentNodeId) || null;
+  }
   async _iceStat(idx, stat) {
     const netarch = loadNetarchs()[this._netarchId];
-    const node = netarch?.nodes.find(n => n.id === this._selectedNode);
+    const node = this._combatFloorNode(netarch);
     const ice = node?.blackIce?.[Number(idx)];
     if (!ice) { ui.notifications.warn("Select a floor that has ICE."); return; }
     await rollIceProgramStat(ice, stat);
@@ -3430,7 +3656,7 @@ class NetarchApp extends Application {
   }
   async _iceDamage(idx) {
     const netarch = loadNetarchs()[this._netarchId];
-    const node = netarch?.nodes.find(n => n.id === this._selectedNode);
+    const node = this._combatFloorNode(netarch);
     const ice = node?.blackIce?.[Number(idx)];
     if (!ice) { ui.notifications.warn("Select a floor that has ICE."); return; }
     await rollIceProgramDamage(ice);
@@ -4050,7 +4276,7 @@ function syncOpenIce() {
   for (const node of arch.nodes || []) {
     (node.blackIce || []).forEach((ice, i) => {
       const token = app._sceneTokenForIce?.(node, i);
-      const live = tokenRez(token);
+      const live = mapperIceRez(ice, token);
       if (!live) return;
       if (ice.hp !== live.cur || ice.maxHp !== live.max) {
         ice.hp = live.cur;
@@ -4077,7 +4303,7 @@ if (game._netarchActorRefresh) Hooks.off("updateActor", game._netarchActorRefres
 if (game._netarchDamageChat) Hooks.off("createChatMessage", game._netarchDamageChat);
 if (game._netarchTargetDraw) Hooks.off("targetToken", game._netarchTargetDraw);
 if (game._netarchTokenDraw) Hooks.off("updateToken", game._netarchTokenDraw);
-game._netarchActorRefresh = actor => { redrawMapperFromActor(actor); syncOpenIce(); };
+game._netarchActorRefresh = (actor, changes) => { redrawMapperFromActor(actor); syncOpenIce(); syncMapperHpFromActor(actor, changes); };
 game._netarchDamageChat = msg => {
   if (!/Damage Dealt|REZ|applied/i.test(msg.content || "")) return;
   const app = findMapperApp();
@@ -4086,7 +4312,11 @@ game._netarchDamageChat = msg => {
   else app?._drawMap?.();
 };
 game._netarchTargetDraw = () => findMapperApp()?._drawMap?.();
-game._netarchTokenDraw = doc => redrawMapperFromActor(doc?.actor || canvas.tokens?.get(doc?.id)?.actor);
+game._netarchTokenDraw = (doc, changes) => {
+  const actor = doc?.actor || canvas.tokens?.get(doc?.id)?.actor;
+  redrawMapperFromActor(actor);
+  syncMapperHpFromActor(actor, changes);
+};
 Hooks.on("updateActor", game._netarchActorRefresh);
 Hooks.on("createChatMessage", game._netarchDamageChat);
 Hooks.on("targetToken", game._netarchTargetDraw);
