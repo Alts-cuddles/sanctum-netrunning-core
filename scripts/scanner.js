@@ -310,8 +310,12 @@ if (game._netarchHud) Hooks.off("renderTokenHUD", game._netarchHud);
 // module is active and its column is rendered, Core's two buttons are added to that column as Pneuma-style
 // button.control-icon entries through Pneuma's pneumaCombatToolsRenderCTH hook. Without Pneuma nothing below runs.
 if (game._netarchPneumaHud) { Hooks.off("pneumaCombatToolsRenderCTH", game._netarchPneumaHud); game._netarchPneumaHud = null; }
-function addPneumaHudButtons(hud, column) {
+function addPneumaHudButtons(hud, column, root) {
   if (!game.user?.isGM || !column?.querySelector || column.querySelector(".na-access-point")) return;
+  // Pneuma appends its column after an await, so Core's renderTokenHUD fallback may already have put the plain
+  // buttons in .col.right. Drop those so only the Pneuma-style pair remains.
+  const scope = root?.querySelectorAll ? root : (column.closest?.(".token-hud, #token-hud") || column.parentElement);
+  scope?.querySelectorAll?.(".na-access-point, .na-control-assign").forEach(el => { if (!column.contains(el)) el.remove(); });
   const make = (cls, title, icon, run) => {
     const btn = document.createElement("button");
     btn.type = "button";
@@ -328,7 +332,7 @@ function addPneumaHudButtons(hud, column) {
   );
 }
 if (game.modules.get("pneuma-combattools")?.active) {
-  game._netarchPneumaHud = (hud, root) => addPneumaHudButtons(hud, root?.querySelector?.(".pneuma-combat-column"));
+  game._netarchPneumaHud = (hud, html) => { const root = html?.[0] || html; addPneumaHudButtons(hud, root?.querySelector?.(".pneuma-combat-column"), root); };
   Hooks.on("pneumaCombatToolsRenderCTH", game._netarchPneumaHud);
 }
 game._netarchHud = (hud, html) => {
@@ -337,7 +341,7 @@ game._netarchHud = (hud, html) => {
   if (!root?.querySelector || root.querySelector(".na-access-point")) return;
   if (game.modules.get("pneuma-combattools")?.active) {
     const pneumaColumn = root.querySelector(".pneuma-combat-column");
-    if (pneumaColumn) return addPneumaHudButtons(hud, pneumaColumn);
+    if (pneumaColumn) return addPneumaHudButtons(hud, pneumaColumn, root);
   }
   const col = root.querySelector(".col.right") || root;
   const btn = document.createElement("div");
