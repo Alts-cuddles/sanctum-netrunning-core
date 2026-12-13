@@ -306,10 +306,39 @@ game._netarchPulseHandler = payload => {
 };
 game.socket.on(SOCKET_EVENT, game._netarchPulseHandler);
 if (game._netarchHud) Hooks.off("renderTokenHUD", game._netarchHud);
+// Pneuma's Combat Tools replaces/extends the Token HUD with its own combat column (.pneuma-combat-column). When that
+// module is active and its column is rendered, Core's two buttons are added to that column as Pneuma-style
+// button.control-icon entries through Pneuma's pneumaCombatToolsRenderCTH hook. Without Pneuma nothing below runs.
+if (game._netarchPneumaHud) { Hooks.off("pneumaCombatToolsRenderCTH", game._netarchPneumaHud); game._netarchPneumaHud = null; }
+function addPneumaHudButtons(hud, column) {
+  if (!game.user?.isGM || !column?.querySelector || column.querySelector(".na-access-point")) return;
+  const make = (cls, title, icon, run) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "control-icon " + cls;
+    btn.title = title;
+    btn.setAttribute("aria-label", title);
+    btn.innerHTML = '<i class="fas ' + icon + '" aria-hidden="true"></i>';
+    btn.addEventListener("click", ev => { ev.preventDefault(); run(hud.object); });
+    return btn;
+  };
+  column.append(
+    make("na-access-point", "Set access point", "fa-network-wired", setAccessPoint),
+    make("na-control-assign", "Assign targeted tokens to a Control Node", "fa-link", assignControlTokens)
+  );
+}
+if (game.modules.get("pneuma-combattools")?.active) {
+  game._netarchPneumaHud = (hud, root) => addPneumaHudButtons(hud, root?.querySelector?.(".pneuma-combat-column"));
+  Hooks.on("pneumaCombatToolsRenderCTH", game._netarchPneumaHud);
+}
 game._netarchHud = (hud, html) => {
   if (!game.user?.isGM) return;
   const root = html?.[0] || html;
   if (!root?.querySelector || root.querySelector(".na-access-point")) return;
+  if (game.modules.get("pneuma-combattools")?.active) {
+    const pneumaColumn = root.querySelector(".pneuma-combat-column");
+    if (pneumaColumn) return addPneumaHudButtons(hud, pneumaColumn);
+  }
   const col = root.querySelector(".col.right") || root;
   const btn = document.createElement("div");
   btn.className = "control-icon na-access-point";

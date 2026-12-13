@@ -78,6 +78,9 @@ if (game.netarch && typeof game.netarch.openCurrent === "function") {
 
 ## Changelog
 
+### 1.0.8
+- When Pneuma's Combat Tools is installed and active, the Set access point and Assign to Control Node buttons are added to Pneuma's combat column on the Token HUD (as Pneuma-style buttons, through its pneumaCombatToolsRenderCTH hook) instead of being appended to the HUD's native right column, so they no longer push Pneuma's weapon buttons around. Without Pneuma the Token HUD is unchanged.
+
 ### 1.0.7
 - Works on Foundry V12 with Cyberpunk RED Core 0.92.4 and Foundry V13 with Cyberpunk RED Core 0.93. Behavior on V12 is unchanged.
 - On V13 the chat card hook uses renderChatMessageHTML, avatar uploads use V13's FilePicker class, and the Jack In button is also added to CPR 0.93 actor sheets that were already open when the module loaded.
